@@ -13,6 +13,7 @@ authors = [{ name = "Mohamed Amine" }]
 # Runtime dependencies are added phase by phase, only when code actually uses them.
 dependencies = [
     "pydantic>=2.7",
+    "pydantic-settings>=2.3",
     "pyyaml>=6.0",
 ]
 
@@ -48,6 +49,7 @@ select = [
 [tool.mypy]
 python_version = "3.11"
 strict = true
+plugins = ["pydantic.mypy"]
 packages = ["llm_regression_guard"]
 mypy_path = "src"
 
