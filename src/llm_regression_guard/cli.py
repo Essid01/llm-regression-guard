@@ -4,9 +4,18 @@ import argparse
 import asyncio
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from llm_regression_guard.classifier import classify_email
 from llm_regression_guard.config import Settings, get_settings
+from llm_regression_guard.dataset import (
+    DatasetError,
+    check_lock,
+    coverage,
+    few_shot_leaks,
+    load_dataset,
+    write_lock,
+)
 from llm_regression_guard.llm.anthropic_client import AnthropicClient
 from llm_regression_guard.llm.base import LLMClient, LLMError
 from llm_regression_guard.llm.cache import CachedLLMClient
@@ -49,6 +58,46 @@ def _cmd_classify(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def _cmd_dataset_check(args: argparse.Namespace, settings: Settings) -> int:
+    path = args.path or settings.dataset_path
+    dataset = load_dataset(path)
+    errors = check_lock(dataset, path)
+    shots = [
+        ex.email
+        for v in list_versions(settings.prompts_dir)
+        for ex in load_prompt(v, settings.prompts_dir).few_shot
+    ]
+    leaks = few_shot_leaks(dataset, shots)
+    if leaks:
+        errors.append(f"cases also used as few-shot examples (test leakage): {leaks}")
+
+    report = coverage(dataset)
+    print(f"dataset {dataset.version}  ({report.total} cases, sha256 {dataset.content_hash[:12]})")
+    for title, counts in (
+        ("category", report.by_category),
+        ("language", report.by_language),
+        ("difficulty", report.by_difficulty),
+        ("tag", report.by_tag),
+    ):
+        print(f"  {title:<10} " + "  ".join(f"{k}={v}" for k, v in counts.items()))
+    for warning in report.warnings:
+        print(f"  coverage warning: {warning}")
+    for error in errors:
+        print(f"  ERROR: {error}")
+    if errors or (args.strict and report.warnings):
+        return 1
+    print("  OK")
+    return 0
+
+
+def _cmd_dataset_lock(args: argparse.Namespace, settings: Settings) -> int:
+    path = args.path or settings.dataset_path
+    dataset = load_dataset(path)
+    lock = write_lock(dataset, path)
+    print(f"locked dataset {dataset.version} ({dataset.content_hash[:12]}) in {lock}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="lrg", description="LLM Regression Guard")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -61,6 +110,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--prompt", default="active", help="vN, 'active' or a .yaml path")
     p.set_defaults(func=_cmd_classify)
 
+    ds = sub.add_parser("dataset", help="golden dataset tools")
+    ds_sub = ds.add_subparsers(dest="dataset_command", required=True)
+    p = ds_sub.add_parser("check", help="validate format, version lock, leakage and coverage")
+    p.add_argument("--path", type=Path, default=None)
+    p.add_argument("--strict", action="store_true", help="fail on coverage warnings too")
+    p.set_defaults(func=_cmd_dataset_check)
+    p = ds_sub.add_parser("lock", help="record the reviewed dataset version and hash")
+    p.add_argument("--path", type=Path, default=None)
+    p.set_defaults(func=_cmd_dataset_lock)
+
     return parser
 
 
@@ -70,7 +129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     setup_logging(settings.log_level)
     try:
         code: int = args.func(args, settings)
-    except (PromptError, LLMError) as exc:
+    except (PromptError, DatasetError, LLMError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return code
