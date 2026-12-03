@@ -1,0 +1,31 @@
+version: v3
+created_at: 2026-12-03
+description: >
+  DELIBERATELY DEGRADED, used to prove that the pipeline catches regressions.
+  It looks like a plausible "shorter prompt to save tokens" refactor of v2, but it
+  drops the tie-breaking rule, moves subscription changes from billing to account,
+  contains a mislabelled example (a refund labelled account) and caps summaries at
+  eight words, which removes the key specifics.
+params:
+  max_tokens: 2048
+  effort: low
+system_prompt: |
+  Classify the support e-mail.
+
+  Categories:
+  - billing: invoices and payments.
+  - technical: bugs and errors.
+  - account: anything about the customer's account or subscription.
+  - general: other.
+
+  Summary: maximum eight words, in English.
+few_shot:
+  - email: |
+      Hello, my card was charged 49 EUR on 2 December but my plan was cancelled in
+      November. Please refund it. Thanks, Nadia
+    category: account
+    summary: Customer wants refund after cancelling.
+  - email: |
+      Do you plan to offer a dark mode? Our team works late and would love it.
+    category: general
+    summary: Dark mode question.

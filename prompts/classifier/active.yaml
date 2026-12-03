@@ -1,0 +1,3 @@
+# Prompt version currently in production. A pull request that changes this pointer (or a
+# prompt file) triggers the regression evaluation against the version on main.
+active: v2
