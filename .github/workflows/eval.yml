@@ -37,7 +37,7 @@ jobs:
       PR_NUMBER: ${{ github.event.pull_request.number }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -57,7 +57,7 @@ jobs:
           [ -f data/golden/dataset.json ] || skip "data/golden/dataset.json not written yet"
           echo "run=true" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: steps.gate.outputs.run == 'true'
         with:
           python-version: "3.12"
@@ -91,7 +91,7 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       # Identical calls (unchanged baseline, unchanged cases) are replayed for free.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: steps.gate.outputs.run == 'true'
         with:
           path: .llm_cache
@@ -129,7 +129,7 @@ jobs:
             gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/summary.md"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.gate.outputs.run == 'true' && always()
         with:
           name: llm-eval-report
