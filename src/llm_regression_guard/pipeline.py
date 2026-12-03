@@ -132,6 +132,7 @@ async def resolve_baseline(
             prompt_version=candidate.metadata.prompt_version,
             dataset_hash=dataset.content_hash,
             model=cfg.model,
+            judge_model=cfg.judge_model,
             include_simulated=simulated,
         ):
             if row["run_id"] != candidate.metadata.run_id:

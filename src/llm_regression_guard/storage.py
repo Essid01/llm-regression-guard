@@ -115,10 +115,20 @@ class RunStore:
         prompt_version: str | None = None,
         dataset_hash: str | None = None,
         model: str | None = None,
+        judge_model: str | bool | None = False,
         include_simulated: bool = False,
     ) -> list[sqlite3.Row]:
-        """Most recent runs first, optionally filtered."""
-        where, params = ["1=1"], []
+        """Most recent runs first, optionally filtered.
+
+        ``judge_model=False`` (default) does not filter; ``None`` keeps runs without a judge.
+        """
+        where: list[str] = ["1=1"]
+        params: list[str] = []
+        if judge_model is None:
+            where.append("judge_model IS NULL")
+        elif isinstance(judge_model, str):
+            where.append("judge_model = ?")
+            params.append(judge_model)
         for column, value in (
             ("prompt_version", prompt_version),
             ("dataset_hash", dataset_hash),
