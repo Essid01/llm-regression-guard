@@ -50,3 +50,15 @@ jobs:
 
       - name: Unit tests (mocked LLM)
         run: make test
+
+      - name: Golden dataset check
+        run: |
+          if [ -f data/golden/dataset.json ]; then lrg dataset check;           else echo "::notice::data/golden/dataset.json not written yet"; fi
+
+      - name: End-to-end demo with the offline simulator (v2 -> v3)
+        env:
+          LLM_PROVIDER: simulated
+          LOG_LEVEL: WARNING
+        run: |
+          lrg eval --prompt v3 --baseline v2 --dataset tests/fixtures/mini_dataset.json             --dry-run --fail-on never --summary-md "$RUNNER_TEMP/demo.md"
+          cat "$RUNNER_TEMP/demo.md" >> "$GITHUB_STEP_SUMMARY"
