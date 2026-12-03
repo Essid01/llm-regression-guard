@@ -4,31 +4,171 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-> CI/CD for LLM behaviour: every prompt or model change is evaluated against a
-> human-written golden dataset, regressions are detected (with a significance test),
-> the team is alerted on Slack and in the PR, and critical regressions block the merge.
+**CI/CD for LLM behaviour.** Every prompt or model change is evaluated against a
+human-written golden dataset. Regressions are detected case by case and tested for
+statistical significance. The team is alerted on Slack and in the pull request, and a
+critical regression blocks the merge. A weekly job catches slow drift that per-run checks miss.
 
-**Status:** work in progress — Phase 1 (feature under test). Measured results will
-be published here once real evaluation runs exist. See [docs/PROGRESS.md](docs/PROGRESS.md).
+## Measured results
 
-## Feature under test
+> **Pending.** No real evaluation has been run yet: the golden dataset is being written by hand
+> (see [data/golden](data/golden/README.md)). This section will only ever contain numbers
+> produced by real runs (`lrg history`). The pipeline itself is tested end to end with a
+> mocked LLM and an offline simulator, whose outputs are labelled SIMULATED everywhere and are
+> not results.
 
-A customer-support e-mail classifier: reads an e-mail and returns a category
-(`billing`, `technical`, `account`, `general`) plus a one-sentence summary.
+| Prompt | Pass rate | Category accuracy | Judge (1–5) | Cost / run | vs previous |
+|---|---|---|---|---|---|
+| v1 (baseline) | – | – | – | – | – |
+| v2 (improved) | – | – | – | – | – |
+| v3 (deliberately degraded) | – | – | – | – | expected: blocked |
 
-## Quick start (development)
+## How it works
+
+```
+ PR touches prompts/ or data/golden/
+            │
+            ▼
+ ┌──────────────────────┐    ┌──────────────────────┐
+ │ candidate prompt     │    │ baseline = prompt     │
+ │ (PR branch)          │    │ as it is on main      │
+ └──────────┬───────────┘    └──────────┬───────────┘
+            ▼                           ▼
+   async batch runner: classify each golden case (Haiku) ─► LLM judge scores summary (Sonnet)
+            │            bounded concurrency · retries · resume · disk cache
+            ▼
+   per-case pass/fail ─► compare: Δ pass rate, Δ per category, regressions, improvements
+                          McNemar exact test + paired bootstrap CI
+            │
+            ▼
+   status pass / warning / fail ─► PR comment · Slack · HTML report · exit code blocks merge
+```
+
+The feature under test is a support e-mail classifier: it returns a category
+(`billing`, `technical`, `account`, `general`) and a one-sentence English summary, using
+the API's structured outputs. Prompts are versioned YAML files in
+[prompts/classifier](prompts/classifier): `v1` baseline, `v2` improved, `v3` a deliberately
+degraded "shorter prompt" refactor used to prove the guard works.
+
+## Quick start
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-make install                     # or: pip install -e ".[dev]"
-pre-commit install               # secret scan + lint before every commit
-cp .env.example .env             # then fill in the values
-make check                       # lint + type-check + unit tests (no API key needed)
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -e ".[dev]" && pre-commit install
+make check          # lint + mypy --strict + 100+ tests, no API key needed
+make demo           # offline end-to-end demo (simulator): v2 -> v3, report + dry-run alert
 ```
+
+With an API key (`cp .env.example .env`, then fill `ANTHROPIC_API_KEY`):
+
+```bash
+lrg eval --prompt v2 --baseline none          # first real run
+lrg eval --prompt v3 --baseline v2 --dry-run  # compare, print the Slack alert instead of sending
+lrg compare v1 v2                             # compare stored runs (make compare A=v1 B=v2)
+lrg report latest                             # rebuild reports/latest.html
+lrg history                                   # all runs, with status
+```
+
+`lrg eval` exits with code 1 on a critical regression (`--fail-on critical|warning|never`).
+
+Docker: `docker compose run --rm demo` (offline) or
+`docker compose run --rm lrg eval --prompt v2` (reads `.env`).
+
+## Adding cases to the golden dataset
+
+Cases are written and reviewed by a human, never generated. The format, rules and coverage
+targets are in [data/golden/README.md](data/golden/README.md). In short: edit
+`data/golden/dataset.json`, bump its `version`, run `lrg dataset check` (format, duplicates,
+few-shot leakage, coverage), then `lrg dataset lock`. CI rejects edited cases without a
+version bump, because a changed dataset moves the bar and old runs stop being comparable.
+
+## Tuning the thresholds
+
+All settings are environment variables (`.env` locally, repository *variables* in CI):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WARN_THRESHOLD` | `0.03` | pass-rate drop (absolute) that raises a warning |
+| `CRITICAL_THRESHOLD` | `0.08` | drop that fails the check |
+| `REQUIRE_SIGNIFICANCE` | `true` | a critical drop blocks only if McNemar p < `SIGNIFICANCE_LEVEL` |
+| `MIN_JUDGE_SCORE` | `3` | minimum summary score (1–5) for a case to pass |
+| `DRIFT_WINDOW` / `DRIFT_THRESHOLD` | `7` / `0.03` | rolling window and drop for slow-drift alerts |
+| `LLM_MODEL` / `JUDGE_MODEL` | `claude-haiku-5-5` / `claude-sonnet-5-5` | model under test / judge |
+| `LLM_CACHE_ENABLED` | `true` | replay identical calls from `.llm_cache/` |
+
+Lower thresholds catch smaller regressions but, on ~80 cases, approach the noise level
+(one case = 1.25 points). See [docs/DESIGN.md](docs/DESIGN.md#2-why-not-just-compare-two-percentages).
+
+## Architecture decisions
+
+Full rationale in [docs/DESIGN.md](docs/DESIGN.md). Highlights:
+
+- **Paired statistics, not two percentages**: both runs answer the same cases, so only flipped
+  cases carry information (exact McNemar test, paired bootstrap CI).
+- **Pass = right category AND judge score ≥ 3**; errors count as failures.
+- **Judge independence**: a different, stronger model grades summaries against a human
+  reference with an anchored scale; explanation is generated before the score.
+- **Provider abstraction**: the pipeline depends on an `LLMClient` protocol; the Anthropic
+  client, the cache, the test fake and the offline simulator all implement it.
+- **Native structured outputs** instead of `instructor` (whose forced tool call current models
+  reject); `stop_reason` is checked before validation so refusals are not misreported.
+- **Traceability**: every run stores prompt/dataset versions *and* content hashes, models and
+  git commit, as JSON (source of truth) plus a SQLite index (history, trend, drift).
+- **Cost**: disk cache shared across CI runs, cheap model and low effort by default, eval only
+  when relevant files change.
+
+## CI/CD
+
+| Workflow | When | What |
+|---|---|---|
+| [ci.yml](.github/workflows/ci.yml) | every push / PR | gitleaks, ruff, mypy, tests (mocked LLM), dataset check, offline demo, Docker build |
+| [eval.yml](.github/workflows/eval.yml) | PRs touching prompts / dataset / eval code | real evaluation vs `main`, sticky PR comment, Slack, report artifact, **fails on critical regression** |
+| [monitor.yml](.github/workflows/monitor.yml) | weekly | production prompt, cache off, history kept between runs, slow-drift alert |
+
+`main` is protected: the `llm-eval` check is required. Secrets (`ANTHROPIC_API_KEY`,
+`SLACK_WEBHOOK_URL`) live in GitHub Secrets. **Known limitation:** pull requests from forks do
+not receive secrets, so the evaluation is skipped for them (with a notice); a maintainer
+re-runs it from a branch of this repository.
+
+## Project layout
+
+```
+prompts/classifier/   v1.yaml v2.yaml v3.yaml active.yaml   versioned prompts
+data/golden/          dataset.json (human-written) + lock + writing guide
+src/llm_regression_guard/
+  classifier.py  judge.py           feature under test, LLM-as-judge
+  llm/           base.py anthropic_client.py cache.py fake.py simulated.py
+  runner.py      results.py         async batch evaluation, metrics
+  compare.py     stats.py drift.py  comparison, McNemar, bootstrap, slow drift
+  storage.py     report.py alerts.py  SQLite+JSON, HTML/Markdown, Slack
+  cli.py         pipeline.py        `lrg` command
+tests/                              unit + end-to-end tests, no network
+docs/                               DESIGN.md, DEMO.md, PROGRESS.md
+```
+
+## Known limitations and next steps
+
+- **No real results yet** (dataset being written); the table above is filled from real runs only.
+- **One sample per case**: outputs are non-deterministic and each case is answered once.
+  Running each case k times and testing on the per-case pass frequency would separate model
+  noise from real change, at k× the cost.
+- **Judge reliability is assumed, not measured**: next step is to hand-rate ~30 summaries and
+  report the judge's agreement (Cohen's κ) with a human, and pin the judge model version.
+- **Small dataset**: ~80 cases can only detect drops of roughly 7+ points reliably; a larger
+  dataset or stratified analysis per category would detect smaller ones.
+- **Reports are CI artifacts**, not a hosted page; publishing them (GitHub Pages) would make the
+  Slack link clickable (`REPORT_BASE_URL`).
+- **History in CI** lives in the Actions cache (evicted after 7 days without use, 10 GB limit);
+  a real deployment would use a small database or object storage.
+- **Single task**: the same pipeline could evaluate a text-to-SQL feature (execution accuracy
+  against reference queries), the planned next integration.
 
 ## Security
 
-No secret is ever committed: keys come from environment variables or GitHub Secrets,
-gitleaks scans every commit (locally and in CI), and the golden dataset contains only
-fictional data. See [SECURITY.md](SECURITY.md).
+No secret is ever committed: keys come from environment variables or GitHub Secrets, gitleaks
+scans every commit (locally and in CI), and the golden dataset contains only fictional data.
+See [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)
