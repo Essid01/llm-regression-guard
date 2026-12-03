@@ -68,6 +68,14 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def _check_webhook(self) -> Self:
+        # Only ever POST run data to Slack over HTTPS, never to an arbitrary URL.
+        url = self.slack_webhook_url.get_secret_value() if self.slack_webhook_url else None
+        if url and not url.startswith("https://hooks.slack.com/"):
+            raise ValueError("SLACK_WEBHOOK_URL must start with https://hooks.slack.com/")
+        return self
+
     @property
     def judge_is_independent(self) -> bool:
         """True when the judge model differs from the model under test (no self-grading)."""

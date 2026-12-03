@@ -75,3 +75,11 @@ def test_invalid_thresholds_are_rejected(
     monkeypatch.setenv("CRITICAL_THRESHOLD", critical)
     with pytest.raises(ValidationError):
         make_settings()
+
+
+def test_slack_webhook_must_be_a_slack_https_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", "http://evil.example.com/hook")
+    with pytest.raises(ValidationError):
+        make_settings()
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/T/B/x")
+    assert make_settings().slack_webhook_url is not None

@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM regression report · {{ run.metadata.prompt_version }} · {{ run.metadata.run_id }}</title>
+<style>
+  :root {
+    --surface: #ffffff; --surface-2: #f5f5f4; --border: #e2e2e0;
+    --text: #191919; --text-2: #666666;
+    --series-1: #257de0; --series-2: #f47230;
+    --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --surface-2: #232322; --border: #383836;
+      --text: #efefef; --text-2: #9c9c9c;
+      --series-1: #338ced; --series-2: #e76624;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 36px 0 12px; }
+  .meta { color: var(--text-2); font-size: 13px; }
+  .meta code { color: var(--text); }
+  .banner { padding: 14px 16px; border-radius: 8px; border: 1px solid var(--border);
+            background: var(--surface-2); margin: 20px 0; display: flex; gap: 12px; align-items: baseline; }
+  .banner strong { font-size: 16px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .dot.pass { background: var(--good); } .dot.warning { background: var(--warning); }
+  .dot.fail { background: var(--critical); }
+  .sim { border-color: var(--warning); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .tile { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+  .tile .k { color: var(--text-2); font-size: 12px; }
+  .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .d { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 500; font-size: 12px; }
+  td.num, th.num { text-align: right; }
+  .side { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .out { background: var(--surface-2); border-radius: 6px; padding: 8px 10px; font-size: 13px; }
+  .out .cat { font-weight: 600; }
+  .out .why { color: var(--text-2); font-size: 12px; margin-top: 4px; }
+  .email { white-space: pre-wrap; color: var(--text-2); font-size: 12px; max-height: 6em; overflow: auto; }
+  .chart-wrap { position: relative; height: 300px; }
+  .legend { display: flex; gap: 18px; font-size: 12px; color: var(--text-2); margin-bottom: 8px; }
+  .swatch { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; }
+  details summary { cursor: pointer; color: var(--text-2); margin: 8px 0; }
+  .muted { color: var(--text-2); }
+</style>
+</head>
+<body>
+<main>
+  {% set m = run.metadata %}{% set s = run.summary %}
+  <h1>LLM regression report</h1>
+  <div class="meta">
+    run <code>{{ m.run_id }}</code> · {{ m.created_at.strftime("%Y-%m-%d %H:%M UTC") }}
+    · prompt <code>{{ m.prompt_version }}</code> (<code>{{ m.prompt_hash[:12] }}</code>)
+    · model <code>{{ m.model }}</code> · judge <code>{{ m.judge_model or "off" }}</code>
+    · dataset <code>{{ m.dataset_version }}</code> ({{ s.n_cases }} cases)
+    {% if m.git_sha %}· commit <code>{{ m.git_sha[:8] }}</code>{% endif %}
+  </div>
+
+  {% if m.simulated %}
+  <div class="banner sim"><strong>⚠ Simulated run</strong>
+    <span>Produced by the offline keyword simulator to demonstrate the pipeline. These are not real model metrics.</span></div>
+  {% endif %}
+
+  {% if cmp %}
+  <div class="banner">
+    <span class="badge"><span class="dot {{ cmp.status.value }}"></span>{{ cmp.status.value | upper }}</span>
+    <span>vs baseline <code>{{ cmp.baseline.metadata.prompt_version }}</code> (<code>{{ cmp.baseline.metadata.run_id }}</code>):
+      {{ cmp.regressions | length }} regression(s), {{ cmp.improvements | length }} improvement(s) on {{ cmp.n_common }} paired cases.
+      {% for r in cmp.reasons %}<br><span class="muted">· {{ r }}</span>{% endfor %}</span>
+  </div>
+  {% endif %}
+
+  {% if drift and drift.alert %}
+  <div class="banner"><strong>📉 Slow drift</strong><span>{{ drift.reason }}</span></div>
+  {% endif %}
+
+  <h2>Dashboard</h2>
+  <div class="tiles">
+    <div class="tile"><div class="k">Pass rate</div><div class="v">{{ "%.1f" | format(s.pass_rate * 100) }}%</div>
+      {% if cmp %}<div class="d">{{ "%+.1f" | format(cmp.delta * 100) }} pts vs baseline</div>{% endif %}</div>
+    <div class="tile"><div class="k">Category accuracy</div><div class="v">{{ "%.1f" | format(s.accuracy * 100) }}%</div>
+      {% if cmp %}<div class="d">{{ "%+.1f" | format((cmp.candidate_accuracy - cmp.baseline_accuracy) * 100) }} pts</div>{% endif %}</div>
+    <div class="tile"><div class="k">Summary score (judge)</div>
+      <div class="v">{{ "%.2f" | format(s.mean_judge_score) if s.mean_judge_score is not none else "n/a" }}<span class="muted" style="font-size:13px"> / 5</span></div></div>
+    <div class="tile"><div class="k">Significance</div>
+      <div class="v">{{ "p = %.3f" | format(cmp.p_value) if cmp else "–" }}</div>
+      {% if cmp and cmp.ci %}<div class="d">95% CI Δ [{{ "%+.1f" | format(cmp.ci.low * 100) }}, {{ "%+.1f" | format(cmp.ci.high * 100) }}] pts</div>{% endif %}</div>
+    <div class="tile"><div class="k">Latency p50 / p95</div>
+      <div class="v">{{ "%.2f" | format(s.latency_p50_s) if s.latency_p50_s is not none else "n/a" }}s</div>
+      <div class="d">p95 {{ "%.2f" | format(s.latency_p95_s) if s.latency_p95_s is not none else "n/a" }}s (uncached calls)</div></div>
+    <div class="tile"><div class="k">Tokens · cost</div>
+      <div class="v">{{ "$%.4f" | format(s.cost_usd) if s.cost_usd is not none else "n/a" }}</div>
+      <div class="d">{{ s.input_tokens }} in + {{ s.output_tokens }} out · {{ s.n_errors }} errors</div></div>
+  </div>
+
+  {% if cmp %}
+  <h2>By category</h2>
+  <table>
+    <thead><tr><th>Category</th><th class="num">Cases</th><th class="num">Pass rate</th><th class="num">Accuracy</th><th class="num">Δ pass rate vs baseline</th></tr></thead>
+    <tbody>
+    {% for cat, st in s.per_category.items() %}
+      <tr><td>{{ cat }}</td><td class="num">{{ st.n }}</td><td class="num">{{ "%.1f" | format(st.pass_rate * 100) }}%</td>
+        <td class="num">{{ "%.1f" | format(st.accuracy * 100) }}%</td>
+        <td class="num">{{ "%+.1f" | format(cmp.per_category_delta.get(cat, 0) * 100) }} pts</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <h2>Regressed cases ({{ cmp.regressions | length }})</h2>
+  {% if cmp.regressions %}
+  <table>
+    <thead><tr><th style="width:16%">Case</th><th>Baseline output</th><th>Candidate output</th></tr></thead>
+    <tbody>
+    {% for ch in cmp.regressions %}
+      <tr>
+        <td><code>{{ ch.case_id }}</code><div class="muted">expected {{ ch.baseline.expected_category.value }}</div></td>
+        {% for r in (ch.baseline, ch.candidate) %}
+        <td><div class="out">
+          {% if r.error %}<div class="cat">error</div><div class="why">{{ r.error }}</div>
+          {% else %}
+          <div class="cat">{{ r.predicted_category.value if r.predicted_category else "-" }}{% if not r.category_correct %} ✗{% endif %}
+            · judge {{ r.judge_score if r.judge_score is not none else "-" }}/5</div>
+          <div>{{ r.summary }}</div>
+          {% if r.judge_explanation %}<div class="why">{{ r.judge_explanation }}</div>{% endif %}
+          {% endif %}
+        </div></td>
+        {% endfor %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">No case went from pass to fail.</p>{% endif %}
+
+  {% if cmp.improvements %}
+  <details><summary>Improved cases ({{ cmp.improvements | length }})</summary>
+    <table><tbody>
+    {% for ch in cmp.improvements %}
+      <tr><td><code>{{ ch.case_id }}</code></td>
+        <td>{{ ch.baseline.predicted_category.value if ch.baseline.predicted_category else "error" }} → {{ ch.candidate.predicted_category.value }}</td>
+        <td class="muted">{{ ch.candidate.summary }}</td></tr>
+    {% endfor %}
+    </tbody></table>
+  </details>
+  {% endif %}
+  {% endif %}
+
+  <h2>Trend · last {{ trend | length }} runs</h2>
+  {% if trend | length > 1 %}
+  <div class="legend">
+    <span><span class="swatch" style="background:var(--series-1)"></span>Pass rate per run</span>
+    <span><span class="swatch" style="background:var(--series-2)"></span>{{ window }}-run rolling mean</span>
+  </div>
+  <div class="chart-wrap"><canvas id="trend" role="img" aria-label="Pass rate per run and rolling mean"></canvas></div>
+  <details><summary>Table view</summary>
+    <table>
+      <thead><tr><th>Run</th><th>Date · prompt</th><th class="num">Pass rate</th><th class="num">Accuracy</th><th class="num">Rolling mean</th><th>Status</th></tr></thead>
+      <tbody>
+      {% for p in trend %}
+        <tr><td><code>{{ p.run_id }}</code></td><td>{{ p.label }}</td>
+          <td class="num">{{ "%.1f" | format(p.pass_rate * 100) }}%</td><td class="num">{{ "%.1f" | format(p.accuracy * 100) }}%</td>
+          <td class="num">{{ "%.1f%%" | format(p.rolling * 100) if p.rolling is not none else "–" }}</td><td>{{ p.status or "–" }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </details>
+  {% else %}<p class="muted">Not enough history yet (runs on the same dataset and model).</p>{% endif %}
+
+  <details><summary>All {{ s.n_cases }} cases</summary>
+    <table>
+      <thead><tr><th>Case</th><th>Expected</th><th>Predicted</th><th class="num">Judge</th><th>Pass</th><th>Summary</th></tr></thead>
+      <tbody>
+      {% for r in run.results %}
+        <tr><td><code>{{ r.case_id }}</code></td><td>{{ r.expected_category.value }}</td>
+          <td>{{ r.predicted_category.value if r.predicted_category else "error" }}</td>
+          <td class="num">{{ r.judge_score if r.judge_score is not none else "–" }}</td>
+          <td>{{ "✓" if r.passed else "✗" }}</td><td class="muted">{{ r.summary or r.error }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </details>
+</main>
+
+{% if trend | length > 1 %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+(function () {
+  const data = {{ chart_json | safe }};
+  const css = getComputedStyle(document.documentElement);
+  const v = (name) => css.getPropertyValue(name).trim();
+  new Chart(document.getElementById("trend"), {
+    type: "line",
+    data: {
+      labels: data.labels,
+      datasets: [
+        { label: "Pass rate", data: data.pass_rate, borderColor: v("--series-1"), backgroundColor: v("--series-1"),
+          borderWidth: 2, pointRadius: 4, pointHoverRadius: 6, pointBorderColor: v("--surface"), pointBorderWidth: 2 },
+        { label: "{{ window }}-run mean", data: data.rolling, borderColor: v("--series-2"), backgroundColor: v("--series-2"),
+          borderWidth: 2, pointRadius: 0, pointHoverRadius: 5, spanGaps: false }
+      ]
+    },
+    options: {
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { label: (c) => c.raw == null ? null : `${c.dataset.label}: ${c.raw.toFixed(1)}%` } }
+      },
+      scales: {
+        y: { ticks: { color: v("--text-2"), callback: (x) => x + "%" }, grid: { color: v("--border") }, border: { display: false } },
+        x: { ticks: { color: v("--text-2"), maxRotation: 0, autoSkip: true }, grid: { display: false } }
+      }
+    }
+  });
+})();
+</script>
+{% endif %}
+</body>
+</html>
