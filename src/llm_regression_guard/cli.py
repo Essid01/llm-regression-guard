@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from llm_regression_guard.classifier import classify_email
+from llm_regression_guard.compare import Comparison, Status
 from llm_regression_guard.config import Settings, get_settings
 from llm_regression_guard.dataset import (
     DatasetError,
@@ -16,22 +17,20 @@ from llm_regression_guard.dataset import (
     load_dataset,
     write_lock,
 )
-from llm_regression_guard.llm.anthropic_client import AnthropicClient
-from llm_regression_guard.llm.base import LLMClient, LLMError
-from llm_regression_guard.llm.cache import CachedLLMClient
+from llm_regression_guard.llm.base import LLMError
 from llm_regression_guard.logging_setup import setup_logging
+from llm_regression_guard.pipeline import build_client, compare, execute_run, resolve_baseline
 from llm_regression_guard.prompts import PromptError, active_version, list_versions, load_prompt
+from llm_regression_guard.results import RunRecord
+from llm_regression_guard.runner import EvalConfig
+from llm_regression_guard.storage import RunStore
+
+# Exit codes, so CI can block a merge on a critical regression only.
+EXIT_OK, EXIT_REGRESSION, EXIT_USAGE = 0, 1, 2
 
 
-def build_client(settings: Settings, *, use_cache: bool | None = None) -> LLMClient:
-    """Real Anthropic client, wrapped in the disk cache unless disabled."""
-    client: LLMClient = AnthropicClient(
-        settings.anthropic_api_key, max_retries=settings.max_retries
-    )
-    cache = settings.llm_cache_enabled if use_cache is None else use_cache
-    if cache:
-        client = CachedLLMClient(client, settings.cache_dir)
-    return client
+def _pct(x: float) -> str:
+    return f"{x:.1%}"
 
 
 def _cmd_prompts(args: argparse.Namespace, settings: Settings) -> int:
@@ -41,7 +40,7 @@ def _cmd_prompts(args: argparse.Namespace, settings: Settings) -> int:
         marker = "*" if version == active else " "
         summary = prompt.description.strip()[:70]
         print(f"{marker} {version}  {prompt.short_hash}  {prompt.created_at}  {summary}")
-    return 0
+    return EXIT_OK
 
 
 def _cmd_classify(args: argparse.Namespace, settings: Settings) -> int:
@@ -55,7 +54,10 @@ def _cmd_classify(args: argparse.Namespace, settings: Settings) -> int:
         f"{result.input_tokens}+{result.output_tokens} tokens | cached={result.cached}]",
         file=sys.stderr,
     )
-    return 0
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------- dataset
 
 
 def _cmd_dataset_check(args: argparse.Namespace, settings: Settings) -> int:
@@ -85,9 +87,9 @@ def _cmd_dataset_check(args: argparse.Namespace, settings: Settings) -> int:
     for error in errors:
         print(f"  ERROR: {error}")
     if errors or (args.strict and report.warnings):
-        return 1
+        return EXIT_REGRESSION
     print("  OK")
-    return 0
+    return EXIT_OK
 
 
 def _cmd_dataset_lock(args: argparse.Namespace, settings: Settings) -> int:
@@ -95,7 +97,143 @@ def _cmd_dataset_lock(args: argparse.Namespace, settings: Settings) -> int:
     dataset = load_dataset(path)
     lock = write_lock(dataset, path)
     print(f"locked dataset {dataset.version} ({dataset.content_hash[:12]}) in {lock}")
-    return 0
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------- eval / compare
+
+
+def _eval_config(args: argparse.Namespace, settings: Settings) -> EvalConfig:
+    return EvalConfig(
+        model=settings.llm_model,
+        judge_model=None if args.no_judge else settings.judge_model,
+        min_judge_score=settings.min_judge_score,
+        concurrency=settings.max_concurrency,
+        judge_effort=settings.judge_effort,
+    )
+
+
+def print_run(run: RunRecord) -> None:
+    m, s = run.metadata, run.summary
+    tag = "  [SIMULATED]" if m.simulated else ""
+    print(f"run {m.run_id}{tag}")
+    print(
+        f"  prompt {m.prompt_version} ({m.prompt_hash[:12]})  "
+        f"model {m.model}  judge {m.judge_model}"
+    )
+    print(f"  dataset {m.dataset_version} ({m.dataset_hash[:12]})  {s.n_cases} cases")
+    judge = f"{s.mean_judge_score:.2f}" if s.mean_judge_score is not None else "n/a"
+    cost = f"${s.cost_usd:.4f}" if s.cost_usd is not None else "n/a"
+    p50 = f"{s.latency_p50_s:.2f}s" if s.latency_p50_s is not None else "n/a"
+    print(
+        f"  pass {_pct(s.pass_rate)}  accuracy {_pct(s.accuracy)}  judge {judge}/5  "
+        f"errors {s.n_errors}  p50 {p50}  tokens {s.input_tokens}+{s.output_tokens}  cost {cost}"
+    )
+
+
+def print_comparison(c: Comparison) -> None:
+    print(
+        f"compare {c.baseline.metadata.prompt_version} -> {c.candidate.metadata.prompt_version} "
+        f"on {c.n_common} cases: STATUS {c.status.value.upper()}"
+    )
+    print(
+        f"  pass rate {_pct(c.baseline_pass_rate)} -> {_pct(c.candidate_pass_rate)} "
+        f"({c.delta:+.1%})   accuracy {_pct(c.baseline_accuracy)} -> {_pct(c.candidate_accuracy)}"
+    )
+    if c.ci is not None:
+        print(
+            f"  McNemar p = {c.p_value:.3f}   {c.ci.confidence:.0%} bootstrap CI of delta "
+            f"[{c.ci.low:+.1%}, {c.ci.high:+.1%}]"
+        )
+    print("  per category: " + "  ".join(f"{k} {v:+.1%}" for k, v in c.per_category_delta.items()))
+    print(f"  {len(c.regressions)} regression(s), {len(c.improvements)} improvement(s)")
+    for change in c.regressions:
+        b, n = change.baseline, change.candidate
+        err = f"  error: {n.error}" if n.error else ""
+        print(
+            f"    - {change.case_id}: {b.predicted_category} (judge {b.judge_score}) -> "
+            f"{n.predicted_category} (judge {n.judge_score}){err}"
+        )
+    for reason in c.reasons:
+        print(f"  * {reason}")
+
+
+def _exit_code(status: Status, fail_on: str) -> int:
+    if fail_on == "never":
+        return EXIT_OK
+    if status is Status.FAIL or (fail_on == "warning" and status is Status.WARNING):
+        return EXIT_REGRESSION
+    return EXIT_OK
+
+
+async def _eval(args: argparse.Namespace, settings: Settings) -> int:
+    dataset = load_dataset(args.dataset or settings.dataset_path)
+    prompt = load_prompt(args.prompt, settings.prompts_dir)
+    client = build_client(settings, use_cache=False if args.no_cache else None)
+    cfg = _eval_config(args, settings)
+    store = RunStore(settings.runs_dir)
+    simulated = settings.llm_provider == "simulated"
+    if cfg.judge_model and not settings.judge_is_independent:
+        print("warning: JUDGE_MODEL == LLM_MODEL, the model grades itself", file=sys.stderr)
+
+    candidate = await execute_run(
+        dataset=dataset, prompt=prompt, client=client, cfg=cfg, store=store,
+        label=args.label, simulated=simulated, limit=args.limit,
+    )  # fmt: skip
+    print_run(candidate)
+    baseline = await resolve_baseline(
+        args.baseline, candidate=candidate, dataset=dataset, client=client, cfg=cfg,
+        store=store, settings=settings, limit=args.limit,
+    )  # fmt: skip
+    if baseline is None:
+        print("no baseline to compare with")
+        return EXIT_OK
+    comparison = compare(baseline, candidate, settings)
+    store.set_status(candidate.metadata.run_id, comparison.status.value)
+    print_comparison(comparison)
+    return _exit_code(comparison.status, args.fail_on)
+
+
+def _cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
+    return asyncio.run(_eval(args, settings))
+
+
+def _resolve_stored(ref: str, store: RunStore, settings: Settings) -> RunRecord:
+    """A run id, or a prompt version (its latest stored run)."""
+    if ref[:1].isdigit():
+        return store.load(ref)
+    run = store.latest(prompt_version=ref, include_simulated=settings.llm_provider == "simulated")
+    if run is None:
+        raise PromptError(f"no stored run for {ref!r}: run `lrg eval --prompt {ref}` first")
+    return run
+
+
+def _cmd_compare(args: argparse.Namespace, settings: Settings) -> int:
+    store = RunStore(settings.runs_dir)
+    comparison = compare(
+        _resolve_stored(args.baseline, store, settings),
+        _resolve_stored(args.candidate, store, settings),
+        settings,
+    )
+    print_comparison(comparison)
+    return _exit_code(comparison.status, args.fail_on)
+
+
+def _cmd_history(args: argparse.Namespace, settings: Settings) -> int:
+    store = RunStore(settings.runs_dir)
+    rows = store.history(limit=args.limit, include_simulated=args.all)
+    for r in reversed(rows):
+        judge = f"{r['mean_judge_score']:.2f}" if r["mean_judge_score"] is not None else " n/a"
+        sim = " SIM" if r["simulated"] else ""
+        print(
+            f"{r['run_id']:<34} {r['prompt_version']:<4} {r['model']:<18} "
+            f"ds {r['dataset_version']:<7} pass {r['pass_rate']:6.1%}  "
+            f"acc {r['accuracy']:6.1%}  judge {judge}  {r['status'] or '-'}{sim}"
+        )
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------- parser
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -105,7 +243,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("prompts", help="list prompt versions (* = active)")
     p.set_defaults(func=_cmd_prompts)
 
-    p = sub.add_parser("classify", help="classify one e-mail (real API call)")
+    p = sub.add_parser("classify", help="classify one e-mail")
     p.add_argument("email", help="e-mail text, or '-' to read stdin")
     p.add_argument("--prompt", default="active", help="vN, 'active' or a .yaml path")
     p.set_defaults(func=_cmd_classify)
@@ -120,6 +258,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--path", type=Path, default=None)
     p.set_defaults(func=_cmd_dataset_lock)
 
+    p = sub.add_parser("eval", help="evaluate a prompt on the golden dataset")
+    p.add_argument("--prompt", default="active", help="vN, 'active' or a .yaml path")
+    p.add_argument(
+        "--baseline",
+        default="auto",
+        help="'auto' (previous run of this prompt), 'none', a run id, or a prompt to evaluate now",
+    )
+    p.add_argument("--dataset", type=Path, default=None)
+    p.add_argument("--limit", type=int, default=None, help="only the first N cases (smoke test)")
+    p.add_argument("--label", default="", help="free text stored with the run")
+    p.add_argument("--no-judge", action="store_true", help="skip summary grading (cheaper)")
+    p.add_argument("--no-cache", action="store_true", help="always call the API")
+    p.add_argument("--fail-on", choices=["critical", "warning", "never"], default="critical")
+    p.set_defaults(func=_cmd_eval)
+
+    p = sub.add_parser("compare", help="compare two stored runs (run ids or prompt versions)")
+    p.add_argument("baseline")
+    p.add_argument("candidate")
+    p.add_argument("--fail-on", choices=["critical", "warning", "never"], default="never")
+    p.set_defaults(func=_cmd_compare)
+
+    p = sub.add_parser("history", help="list stored runs")
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--all", action="store_true", help="include simulated runs")
+    p.set_defaults(func=_cmd_history)
+
     return parser
 
 
@@ -129,9 +293,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     setup_logging(settings.log_level)
     try:
         code: int = args.func(args, settings)
-    except (PromptError, DatasetError, LLMError) as exc:
+    except (PromptError, DatasetError, LLMError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 2
+        return EXIT_USAGE
     return code
 
 

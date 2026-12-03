@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -25,11 +25,13 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # --- LLM
+    # --- LLM ("simulated" = offline keyword simulator, for demos without an API key)
+    llm_provider: Literal["anthropic", "simulated"] = "anthropic"
     anthropic_api_key: SecretStr | None = None
     llm_model: str = DEFAULT_LLM_MODEL
     judge_model: str = DEFAULT_JUDGE_MODEL
     llm_cache_enabled: bool = True
+    judge_effort: Literal["low", "medium", "high"] = "low"
     max_concurrency: int = Field(default=5, ge=1, le=50)
     max_retries: int = Field(default=4, ge=0, le=10)
 
@@ -42,6 +44,7 @@ class Settings(BaseSettings):
     critical_threshold: float = Field(default=0.08, gt=0, lt=1)
     min_judge_score: int = Field(default=3, ge=1, le=5)  # summary must score >= this to pass
     significance_level: float = Field(default=0.05, gt=0, lt=1)
+    require_significance: bool = True  # FAIL needs a large AND significant drop
 
     # --- Slow drift
     drift_window: int = Field(default=7, ge=2, le=100)
