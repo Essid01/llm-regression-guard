@@ -1,0 +1,40 @@
+# docker compose run --rm lrg eval --prompt v2 --baseline v1   (real API, needs .env)
+# docker compose run --rm demo                                 (offline, no key needed)
+x-common: &common
+  build: .
+  image: llm-regression-guard:latest
+  volumes:
+    - ./runs:/app/runs
+    - ./reports:/app/reports
+    - ./.llm_cache:/app/.llm_cache
+    - ./prompts:/app/prompts:ro
+    - ./data:/app/data:ro
+
+services:
+  lrg:
+    <<: *common
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Defaults, overridden by .env or the shell.
+      LLM_MODEL: ${LLM_MODEL:-claude-haiku-5-5}
+      JUDGE_MODEL: ${JUDGE_MODEL:-claude-sonnet-5-5}
+      WARN_THRESHOLD: ${WARN_THRESHOLD:-0.03}
+      CRITICAL_THRESHOLD: ${CRITICAL_THRESHOLD:-0.08}
+      LLM_CACHE_ENABLED: ${LLM_CACHE_ENABLED:-true}
+
+  demo:
+    <<: *common
+    environment:
+      LLM_PROVIDER: simulated
+      RUNS_DIR: runs/demo
+      REPORTS_DIR: reports/demo
+      LOG_LEVEL: WARNING
+    command:
+      - eval
+      - --prompt=v3
+      - --baseline=v2
+      - --dataset=tests/fixtures/mini_dataset.json
+      - --dry-run
+      - --fail-on=never

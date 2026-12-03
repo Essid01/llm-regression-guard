@@ -1,7 +1,7 @@
 name: CI
 
-# Standard CI: lint, type-check and unit tests with a mocked LLM.
-# No secrets are used here; the real evaluation job is added in Phase 5.
+# Standard CI: secret scan, lint, type-check, unit tests with a mocked LLM, Docker image.
+# No secret is used here; the paid evaluation lives in eval.yml.
 on:
   push:
     branches: [main]
@@ -25,6 +25,18 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t llm-regression-guard:ci .
+
+      - name: Run the offline demo inside the container
+        run: |
+          docker run --rm -e LLM_PROVIDER=simulated -e LOG_LEVEL=WARNING llm-regression-guard:ci             eval --prompt v3 --baseline v2 --dataset tests/fixtures/mini_dataset.json             --dry-run --fail-on never
 
   checks:
     runs-on: ubuntu-latest
