@@ -1,0 +1,145 @@
+name: LLM eval
+
+# Runs the real evaluation (paid API calls) on pull requests that change prompts, the golden
+# dataset or the code that builds the requests. Other pull requests get an instant "skipped"
+# success, so this check can be *required* by branch protection without blocking them.
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: "Baseline: 'main' (active prompt on main), a prompt version (vN) or 'none'"
+        default: main
+
+permissions:
+  contents: read
+  pull-requests: write # sticky summary comment
+
+concurrency:
+  group: llm-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  llm-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Secrets are NOT available to pull requests from forks: the job skips (see below).
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      # Cheap model by default; override with repository variables, not code changes.
+      LLM_MODEL: ${{ vars.LLM_MODEL || 'claude-haiku-5-5' }}
+      JUDGE_MODEL: ${{ vars.JUDGE_MODEL || 'claude-sonnet-5-5' }}
+      WARN_THRESHOLD: ${{ vars.WARN_THRESHOLD || '0.03' }}
+      CRITICAL_THRESHOLD: ${{ vars.CRITICAL_THRESHOLD || '0.08' }}
+      LLM_CACHE_ENABLED: "true"
+      LOG_LEVEL: WARNING
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether to run
+        id: gate
+        run: |
+          skip() { echo "run=false" >> "$GITHUB_OUTPUT"; echo "::notice::LLM eval skipped: $1"; exit 0; }
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            if [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; then
+              skip "pull request from a fork (no access to secrets)"
+            fi
+            changed=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+            echo "$changed" | grep -qE '^(prompts/|data/golden/|src/llm_regression_guard/(classifier|judge|runner|compare|stats|schemas)\.py|\.github/workflows/eval\.yml)' \
+              || skip "no change to prompts, dataset or evaluation code"
+          fi
+          [ -n "$ANTHROPIC_API_KEY" ] || skip "ANTHROPIC_API_KEY secret not configured"
+          [ -f data/golden/dataset.json ] || skip "data/golden/dataset.json not written yet"
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        if: steps.gate.outputs.run == 'true'
+        run: python -m pip install -e .
+
+      - name: Validate dataset
+        if: steps.gate.outputs.run == 'true'
+        run: lrg dataset check
+
+      - name: Resolve baseline prompt
+        if: steps.gate.outputs.run == 'true'
+        id: base
+        env:
+          # Passed through env, never interpolated into the script (avoids script injection).
+          BASELINE_INPUT: ${{ inputs.baseline || 'main' }}
+          BASE_BRANCH: origin/${{ github.base_ref || 'main' }}
+        run: |
+          ref="$BASELINE_INPUT"
+          if [ "$ref" = "main" ]; then
+            base_branch="$BASE_BRANCH"
+            version=$(git show "$base_branch:prompts/classifier/active.yaml" | awk '/^active:/ {print $2}')
+            mkdir -p "$RUNNER_TEMP/baseline"
+            # The baseline is the prompt *as it is on main*, even if the PR edits that file.
+            git show "$base_branch:prompts/classifier/$version.yaml" > "$RUNNER_TEMP/baseline/$version.yaml"
+            ref="$RUNNER_TEMP/baseline/$version.yaml"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      # Identical calls (unchanged baseline, unchanged cases) are replayed for free.
+      - uses: actions/cache@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          path: .llm_cache
+          key: llm-cache-${{ env.LLM_MODEL }}-${{ hashFiles('prompts/**', 'data/golden/**') }}
+          restore-keys: llm-cache-${{ env.LLM_MODEL }}-
+
+      - name: Evaluate
+        if: steps.gate.outputs.run == 'true'
+        id: eval
+        run: |
+          set +e
+          lrg eval --prompt active --baseline "${{ steps.base.outputs.ref }}" \
+            --label "ci ${{ github.event_name }} ${{ github.sha }}" \
+            --alert --summary-md "$RUNNER_TEMP/summary.md" --fail-on critical
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Publish summary
+        if: steps.gate.outputs.run == 'true' && always()
+        run: |
+          [ -f "$RUNNER_TEMP/summary.md" ] || exit 0
+          url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          echo -e "\nHTML report: download the \`llm-eval-report\` artifact from [this run]($url)." >> "$RUNNER_TEMP/summary.md"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment on the pull request
+        if: steps.gate.outputs.run == 'true' && github.event_name == 'pull_request' && always()
+        run: |
+          [ -f "$RUNNER_TEMP/summary.md" ] || exit 0
+          # One sticky comment, updated on every push (found by its hidden marker).
+          id=$(gh api "repos/${{ github.repository }}/issues/$PR_NUMBER/comments" --paginate \
+               --jq '.[] | select(.body | startswith("<!-- llm-regression-guard -->")) | .id' | tail -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$id" -F body=@"$RUNNER_TEMP/summary.md" > /dev/null
+          else
+            gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/summary.md"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: steps.gate.outputs.run == 'true' && always()
+        with:
+          name: llm-eval-report
+          path: |
+            reports/
+            runs/*.json
+          retention-days: 30
+
+      - name: Block the merge on a critical regression
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          code="${{ steps.eval.outputs.code }}"
+          [ "$code" = "0" ] || { echo "::error::LLM regression check failed (exit $code)"; exit 1; }

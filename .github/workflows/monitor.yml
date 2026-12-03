@@ -1,0 +1,79 @@
+name: LLM drift monitor
+
+# Weekly evaluation of the production prompt with the cache OFF: catches changes that come
+# from outside the repository (provider-side model updates) and slow drift across runs.
+# Run history is carried from one run to the next with the Actions cache.
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llm-drift-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      LLM_MODEL: ${{ vars.LLM_MODEL || 'claude-haiku-5-5' }}
+      JUDGE_MODEL: ${{ vars.JUDGE_MODEL || 'claude-sonnet-5-5' }}
+      LLM_CACHE_ENABLED: "false" # a cache hit would hide drift
+      LOG_LEVEL: WARNING
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check prerequisites
+        id: gate
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ] || [ ! -f data/golden/dataset.json ]; then
+            echo "::notice::drift monitor skipped (no API key secret or no golden dataset yet)"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        if: steps.gate.outputs.run == 'true'
+        run: python -m pip install -e .
+
+      - name: Restore run history
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: runs
+          key: run-history-${{ github.run_id }}
+          restore-keys: run-history-
+
+      - name: Evaluate and compare with the previous run
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          lrg eval --prompt active --baseline auto --label "weekly monitor" \
+            --alert --summary-md summary.md --fail-on never
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save run history
+        if: steps.gate.outputs.run == 'true' && always()
+        uses: actions/cache/save@v4
+        with:
+          path: runs
+          key: run-history-${{ github.run_id }}
+
+      - uses: actions/upload-artifact@v4
+        if: steps.gate.outputs.run == 'true' && always()
+        with:
+          name: llm-drift-report
+          path: reports/
+          retention-days: 90
