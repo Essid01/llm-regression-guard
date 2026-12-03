@@ -1,0 +1,83 @@
+{
+  "version": "0.1.0",
+  "created_at": "2026-12-03",
+  "description": "TEST FIXTURE ONLY - a tiny synthetic dataset used by unit tests and the offline demo. It is NOT the golden dataset (data/golden/dataset.json), which is written and reviewed by a human.",
+  "cases": [
+    {
+      "id": "fx-billing-001",
+      "email": "Hi, I was charged twice for invoice INV-1042. Please refund the duplicate payment.",
+      "expected_category": "billing",
+      "ideal_summary": "The customer asks for a refund of a duplicate charge on invoice INV-1042.",
+      "expected_difficulty": "easy",
+      "language": "en",
+      "notes": "Canonical billing case: explicit refund request with an invoice number."
+    },
+    {
+      "id": "fx-billing-002",
+      "email": "Bonjour, comment passer du plan Pro au plan Business ? Quel sera le nouveau prix ?",
+      "expected_category": "billing",
+      "ideal_summary": "The customer wants to upgrade from the Pro to the Business plan and asks for the new price.",
+      "expected_difficulty": "medium",
+      "language": "fr",
+      "notes": "French plan upgrade: tests that plan changes involving price go to billing."
+    },
+    {
+      "id": "fx-technical-001",
+      "email": "The dashboard has been stuck on 'Loading...' since this morning for our whole team.",
+      "expected_category": "technical",
+      "ideal_summary": "The dashboard has been stuck loading since this morning for the whole team.",
+      "expected_difficulty": "easy",
+      "language": "en",
+      "notes": "Canonical outage case."
+    },
+    {
+      "id": "fx-technical-002",
+      "email": "lol great update, now the app crashes every time I click save. amazing work guys",
+      "expected_category": "technical",
+      "ideal_summary": "Since the latest update the app crashes whenever the customer clicks save.",
+      "expected_difficulty": "medium",
+      "language": "en",
+      "tags": ["sarcastic"],
+      "notes": "Sarcastic praise hiding a crash report: the tone must not push it to general."
+    },
+    {
+      "id": "fx-account-001",
+      "email": "I forgot my password and the reset e-mail never arrives.",
+      "expected_category": "account",
+      "ideal_summary": "The customer cannot reset a forgotten password because the reset e-mail never arrives.",
+      "expected_difficulty": "easy",
+      "language": "en",
+      "notes": "Canonical access case."
+    },
+    {
+      "id": "fx-account-002",
+      "email": "Hello, je voudrais supprimer mon compte et toutes mes données please, RGPD.",
+      "expected_category": "account",
+      "ideal_summary": "The customer requests deletion of their account and all personal data under GDPR.",
+      "expected_difficulty": "medium",
+      "language": "mixed",
+      "tags": ["mixed_language"],
+      "notes": "Mixed French/English erasure request: personal-data requests belong to account."
+    },
+    {
+      "id": "fx-general-001",
+      "email": "Do you have an office in Lyon? We would like to meet your team.",
+      "expected_category": "general",
+      "ideal_summary": "The customer asks whether there is an office in Lyon to meet the team.",
+      "expected_difficulty": "easy",
+      "language": "en",
+      "notes": "Company question with no action for billing, technical or account."
+    },
+    {
+      "id": "fx-ambiguous-001",
+      "email": "My payment failed and now I am locked out of my workspace. What do I do?",
+      "expected_category": "billing",
+      "acceptable_categories": ["account"],
+      "ideal_summary": "The customer is locked out of the workspace after a failed payment and asks how to restore access.",
+      "expected_difficulty": "hard",
+      "language": "en",
+      "tags": ["ambiguous"],
+      "notes": "Root cause is billing, symptom is access: account is an acceptable answer."
+    }
+  ]
+}
