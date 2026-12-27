@@ -27,7 +27,7 @@ jobs:
       LLM_CACHE_ENABLED: "false" # a cache hit would hide drift
       LOG_LEVEL: WARNING
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check prerequisites
         id: gate
@@ -39,7 +39,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: steps.gate.outputs.run == 'true'
         with:
           python-version: "3.12"
@@ -51,7 +51,7 @@ jobs:
 
       - name: Restore run history
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: runs
           key: run-history-${{ github.run_id }}
@@ -66,12 +66,12 @@ jobs:
 
       - name: Save run history
         if: steps.gate.outputs.run == 'true' && always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: runs
           key: run-history-${{ github.run_id }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.gate.outputs.run == 'true' && always()
         with:
           name: llm-drift-report
