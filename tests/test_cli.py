@@ -7,6 +7,7 @@ import pytest
 
 from llm_regression_guard import cli
 from llm_regression_guard.config import get_settings
+from llm_regression_guard.prompts import active_version
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = str(ROOT / "tests" / "fixtures" / "mini_dataset.json")
@@ -32,7 +33,9 @@ def simulated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
 def test_prompts_lists_versions(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["prompts"]) == 0
     out = capsys.readouterr().out
-    assert "* v2" in out and "v3" in out
+    # The active prompt changes in prompt PRs, so read it instead of hard-coding it.
+    assert f"* {active_version(ROOT / 'prompts')}" in out
+    assert all(v in out for v in ("v1", "v2", "v3"))
 
 
 def test_eval_degraded_prompt_is_flagged(capsys: pytest.CaptureFixture[str]) -> None:
