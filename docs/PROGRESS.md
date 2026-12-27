@@ -16,11 +16,26 @@
 
 ## What remains (needs the project owner)
 
-1. **Write the golden dataset** (`data/golden/dataset.json`, 60–100 cases) following
-   `data/golden/README.md`, then `lrg dataset check` and `lrg dataset lock`.
+1. **Review the draft golden dataset** (`data/golden/dataset.json`, version 0.1.0, 80 cases,
+   20 per category): check every expected category, acceptable category and ideal summary,
+   fix or replace cases, add harder ones, then bump to 1.0.0 and `lrg dataset lock`.
 2. **Add secrets**: `gh secret set ANTHROPIC_API_KEY` (and `SLACK_WEBHOOK_URL` for alerts).
-3. **First real runs** (`lrg eval --prompt v1 --baseline none`, then v2 and v3), then fill the
-   README results table from `lrg history`, and run the PR demo (docs/DEMO.md).
+3. **Official runs on the reviewed dataset** (v1, v2, v3), then fill the README results table
+   from `lrg history`, and run the PR demo (docs/DEMO.md).
+
+## Pipeline validation on the draft dataset (2026-12-27)
+
+These runs check the real API path end to end. They do not go in the README, because the
+dataset has not been reviewed yet.
+
+| Run | Pass | Judge | Cost | Comparison |
+|---|---|---|---|---|
+| v1 | 98.8% | 4.91 | $0.21 | — |
+| v2 | 100.0% | 5.00 | $0.21 | — |
+| v3 vs v2 | 96.2% | 4.50 | $0.21 | WARNING: −3.7 pts, McNemar p = 0.25, 3 regressions (subscription → account) |
+
+Takeaway: the draft is too easy for `claude-haiku-5-5` (v2 scores 100%), so the review must
+add harder, more ambiguous cases. Otherwise a regression cannot reach significance on 80 cases.
 
 ## Decisions
 
@@ -46,6 +61,9 @@
 - **2026-12-03** — Public repository: gitleaks, push protection, Dependabot, branch protection
   (`checks`, `secret-scan`, `llm-eval` required, admins can bypass), noreply commit e-mail.
 
+- **2026-12-27** — First golden dataset is a draft (0.1.0), clearly labelled as pending human
+  review; "human-verified" is only claimed after that review.
+
 ## Next step
 
-Write the golden dataset, then run the first real evaluations.
+Review the draft dataset case by case, then run the official evaluations.
