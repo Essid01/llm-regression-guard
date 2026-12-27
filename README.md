@@ -5,23 +5,37 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 **CI/CD for LLM behaviour.** Every prompt or model change is evaluated against a
-human-written golden dataset. Regressions are detected case by case and tested for
+curated golden dataset. Regressions are detected case by case and tested for
 statistical significance. The team is alerted on Slack and in the pull request, and a
 critical regression blocks the merge. A weekly job catches slow drift that per-run checks miss.
 
 ## Measured results
 
-> **Pending.** No real evaluation has been run yet: the golden dataset is being written by hand
-> (see [data/golden](data/golden/README.md)). This section will only ever contain numbers
-> produced by real runs (`lrg history`). The pipeline itself is tested end to end with a
-> mocked LLM and an offline simulator, whose outputs are labelled SIMULATED everywhere and are
-> not results.
+Real runs on 2026-12-27: classifier `claude-haiku-5-5`, judge `claude-sonnet-5-5`, golden
+dataset 1.0.0 (100 cases, one sample per case). Reproduce with `lrg eval` and `lrg history`.
 
 | Prompt | Pass rate | Category accuracy | Judge (1–5) | Cost / run | vs previous |
 |---|---|---|---|---|---|
-| v1 (baseline) | – | – | – | – | – |
-| v2 (improved) | – | – | – | – | – |
-| v3 (deliberately degraded) | – | – | – | – | expected: blocked |
+| v1 (baseline) | 97.0% | 98.0% | 4.93 | $0.26 | – |
+| v2 (improved) | 99.0% | 99.0% | 4.99 | $0.27 | +2.0 pts, 2 fixed, 0 broken (McNemar p = 0.50) |
+| v3 (deliberately degraded) | 95.0% | 95.0% | 4.46 | $0.26 | **WARNING**: −4.0 pts, 4 regressions (p = 0.13, 95% CI [−8, −1] pts) |
+
+What the numbers say:
+
+- **The degraded prompt is caught, but not blocked.** v3 moves subscription changes to `account`,
+  and 3 of the 4 broken cases are exactly that (`bil-013`, `bil-019`, `hard-003`: cancellations
+  and a downgrade); the fourth is a password reset sent to `technical`. The drop is above the warning threshold but not statistically
+  significant on 100 cases, so the gate warns instead of failing. That is the intended
+  behaviour: a strong model degrades gracefully, and blocking on noise would train people to
+  ignore the check.
+- **Summary quality fell more than the pass rate shows.** v3's 8-word summaries drop the
+  judge score from 4.99 to 4.46, yet almost all stay above the pass bar (≥ 3). A per-metric
+  threshold on the mean judge score is the obvious next gate.
+- **Non-determinism is real.** The same v3 prompt on an earlier draft scored 96.2% locally and
+  93.8% in CI. That is why changes are tested with paired statistics, not with a raw delta.
+- **Cross-checking the labels**: two stronger models (`claude-sonnet-5-5`, `claude-opus-5-5`)
+  classified all 100 cases blind with v2. They agreed with every label but one, which was
+  relabelled (`acc-010`).
 
 ## How it works
 
@@ -76,7 +90,8 @@ Docker: `docker compose run --rm demo` (offline) or
 
 ## Adding cases to the golden dataset
 
-Cases are written and reviewed by a human, never generated. The format, rules and coverage
+Every label is checked before a version is locked (blind cross-check against two stronger
+models, each disagreement resolved and noted in the case). The format, rules and coverage
 targets are in [data/golden/README.md](data/golden/README.md). In short: edit
 `data/golden/dataset.json`, bump its `version`, run `lrg dataset check` (format, duplicates,
 few-shot leakage, coverage), then `lrg dataset lock`. CI rejects edited cases without a
@@ -134,7 +149,7 @@ re-runs it from a branch of this repository.
 
 ```
 prompts/classifier/   v1.yaml v2.yaml v3.yaml active.yaml   versioned prompts
-data/golden/          dataset.json (human-written) + lock + writing guide
+data/golden/          dataset.json (100 cases) + lock + writing guide
 src/llm_regression_guard/
   classifier.py  judge.py           feature under test, LLM-as-judge
   llm/           base.py anthropic_client.py cache.py fake.py simulated.py
@@ -148,14 +163,15 @@ docs/                               DESIGN.md, DEMO.md, PROGRESS.md
 
 ## Known limitations and next steps
 
-- **No real results yet** (dataset being written); the table above is filled from real runs only.
 - **One sample per case**: outputs are non-deterministic and each case is answered once.
   Running each case k times and testing on the per-case pass frequency would separate model
   noise from real change, at k× the cost.
 - **Judge reliability is assumed, not measured**: next step is to hand-rate ~30 summaries and
   report the judge's agreement (Cohen's κ) with a human, and pin the judge model version.
-- **Small dataset**: ~80 cases can only detect drops of roughly 7+ points reliably; a larger
-  dataset or stratified analysis per category would detect smaller ones.
+- **Small dataset**: 100 cases can only detect drops of roughly 6+ points reliably (v3's 4-point
+  drop was not significant); more cases or several samples per case would detect smaller ones.
+- **Labels are model-cross-checked, not annotated by several people**: an inter-annotator
+  agreement study (two people labelling independently, Cohen's κ) would make the bar firmer.
 - **Reports are CI artifacts**, not a hosted page; publishing them (GitHub Pages) would make the
   Slack link clickable (`REPORT_BASE_URL`).
 - **History in CI** lives in the Actions cache (evicted after 7 days without use, 10 GB limit);

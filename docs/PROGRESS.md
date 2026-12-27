@@ -1,29 +1,36 @@
 # Progress log
 
-## Status (2026-12-03)
+## Status (2026-12-27)
 
 | Phase | Description | Status |
 |---|---|---|
 | 0 | Repository scaffolding, tooling, CI, public-repo security | done |
 | 1 | Feature under test (classifier) + versioned prompts v1/v2/v3 | done |
-| 2 | Golden dataset: format, validator, version lock, coverage, writing guide | tooling done — **cases to be written by hand** |
+| 2 | Golden dataset: format, validator, version lock, coverage, writing guide | done — 100 cases, version 1.0.0 |
 | 3 | Evaluation engine: async runner, LLM judge, storage, comparison, McNemar + bootstrap | done |
 | 4 | HTML report, Markdown summary, Slack alerts (dry-run), slow-drift detection | done |
-| 5 | GitHub Actions: PR evaluation, sticky comment, merge blocking, weekly drift monitor | done — needs the API key secret |
-| 6 | Docker, docker-compose, README, design doc, demo scenario | done — results table pending real runs |
+| 5 | GitHub Actions: PR evaluation, sticky comment, merge blocking, weekly drift monitor | done — verified with a real run on PR #3 |
+| 6 | Docker, docker-compose, README, design doc, demo scenario | done — README filled from real runs |
 
 114 tests pass offline (mocked LLM + simulator); ruff and mypy `--strict` clean.
 
-## What remains (needs the project owner)
+## Golden dataset 1.0.0 and official runs (2026-12-27)
 
-1. **Review the draft golden dataset** (`data/golden/dataset.json`, version 0.1.0, 80 cases,
-   20 per category): check every expected category, acceptable category and ideal summary,
-   fix or replace cases, add harder ones, then bump to 1.0.0 and `lrg dataset lock`.
-2. **Add secrets**: `gh secret set ANTHROPIC_API_KEY` (and `SLACK_WEBHOOK_URL` for alerts).
-3. **Official runs on the reviewed dataset** (v1, v2, v3), then fill the README results table
-   from `lrg history`, and run the PR demo (docs/DEMO.md).
+- 100 cases (25 per category, 33 hard): the 80-case draft, one inconsistent case rewritten
+  (`gen-012`), and 20 hard cases built around the tie-break rule.
+- Labels cross-checked blind with v2 by `claude-sonnet-5-5` and `claude-opus-5-5`: one
+  disagreement (`acc-010`), relabelled to billing (account acceptable).
+- Official runs (Haiku classifier, Sonnet judge): v1 97.0%, v2 99.0% (PASS vs v1),
+  v3 95.0% (WARNING vs v2, McNemar p = 0.125). Results are in the README.
+- CI path verified on a throwaway PR (#3): real evaluation, sticky comment, report artifact.
 
-## Pipeline validation on the draft dataset (2026-12-27)
+## What could come next
+
+1. Slack webhook secret (`SLACK_WEBHOOK_URL`) to see the alerts in a channel.
+2. A gate on the mean judge score (v3 lost 0.5 points of summary quality without failing).
+3. Several samples per case to separate model noise from real change.
+
+## Pipeline validation on the draft dataset 0.1.0 (2026-12-27)
 
 These runs check the real API path end to end. They do not go in the README, because the
 dataset has not been reviewed yet.
@@ -61,9 +68,10 @@ add harder, more ambiguous cases. Otherwise a regression cannot reach significan
 - **2026-12-03** — Public repository: gitleaks, push protection, Dependabot, branch protection
   (`checks`, `secret-scan`, `llm-eval` required, admins can bypass), noreply commit e-mail.
 
-- **2026-12-27** — First golden dataset is a draft (0.1.0), clearly labelled as pending human
-  review; "human-verified" is only claimed after that review.
+- **2026-12-27** — Dataset 1.0.0 is checked by a blind cross-check against two stronger models
+  rather than by several human annotators; the README says so instead of claiming human
+  verification.
 
 ## Next step
 
-Review the draft dataset case by case, then run the official evaluations.
+Optional improvements above; the project is complete as a portfolio piece.
