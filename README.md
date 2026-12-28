@@ -9,6 +9,10 @@ curated golden dataset. Regressions are detected case by case and tested for
 statistical significance. The team is alerted on Slack and in the pull request, and a
 critical regression blocks the merge. A weekly job catches slow drift that per-run checks miss.
 
+![HTML report of the degraded prompt v3 against v2: warning, 4 regressed cases shown side by side](docs/img/report-v3.png)
+
+<sub>Real report produced by `lrg eval --prompt v3 --baseline v2` (100 cases).</sub>
+
 ## Measured results
 
 Real runs on 2026-12-27: classifier `claude-haiku-5-5`, judge `claude-sonnet-5-5`, golden
